@@ -21,7 +21,7 @@ var (
 )
 
 func execute(cmd *cobra.Command, args []string) error {
-	if err := runTUI("", ""); err != nil {
+	if err := runTUI("./test.md", ""); err != nil {
 		return err
 	}
 	return nil

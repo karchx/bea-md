@@ -21,7 +21,10 @@ const (
 	lineNumberWidth = 4
 )
 
-type contentRenderedMsg string
+type (
+	contentRenderedMsg string
+	reloadMsg          struct{}
+)
 
 type pagerState int
 
@@ -44,6 +47,18 @@ type pagerModel struct {
 	watcher *fsnotify.Watcher
 }
 
+func newPagerModel(common *commonModel) pagerModel {
+	vp := viewport.New()
+
+	m := pagerModel{
+		common:   common,
+		state:    pagerStateBrowse,
+		viewport: vp,
+	}
+	m.initWatcher()
+	return m
+}
+
 func (m *pagerModel) unload() {
 	log.Debug("unload")
 	if m.showHelp {
@@ -58,6 +73,37 @@ func (m *pagerModel) unload() {
 	m.viewport.SetContent("")
 	m.viewport.SetYOffset(0)
 	m.unwatchFile()
+}
+
+func (m pagerModel) update(msg tea.Msg) (pagerModel, tea.Cmd) {
+	var (
+		cmd  tea.Cmd
+		cmds []tea.Cmd
+	)
+
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "q", "esc":
+			if m.state != pagerStateBrowse {
+				m.state = pagerStateBrowse
+				return m, nil
+			}
+		}
+
+	case contentRenderedMsg:
+		m.setContent(string(msg))
+		cmds = append(cmds, m.watchFile)
+	}
+
+	m.viewport, cmd = m.viewport.Update(msg)
+	cmds = append(cmds, cmd)
+
+	return m, tea.Batch(cmds...)
+}
+
+func (m *pagerModel) setContent(s string) {
+	m.viewport.SetContent(s)
 }
 
 func renderWithGlamour(m pagerModel, md string) tea.Cmd {
@@ -103,6 +149,44 @@ func glamourRender(m pagerModel, markdown string) (string, error) {
 	}
 
 	return content.String(), nil
+}
+
+func (m *pagerModel) initWatcher() {
+	var err error
+	m.watcher, err = fsnotify.NewWatcher()
+	if err != nil {
+		log.Error("error creating fsnotify watcher", "error", err)
+	}
+}
+
+func (m *pagerModel) watchFile() tea.Msg {
+	dir := m.localDir()
+
+	if err := m.watcher.Add(dir); err != nil {
+		log.Error("error adding dir to fsnotify watcher", "error", err)
+		return nil
+	}
+
+	log.Info("fsnotify watching dir", "dir", dir)
+
+	for {
+		select {
+		case event, ok := <-m.watcher.Events:
+			if !ok || event.Name != m.currentDocument.localPath {
+				continue
+			}
+			if !event.Has(fsnotify.Write) && !event.Has(fsnotify.Create) {
+				continue
+			}
+			log.Debug("fsnotify event", "file", event.Name, "event", event.Op)
+			return reloadMsg{}
+		case err, ok := <-m.watcher.Errors:
+			if !ok {
+				continue
+			}
+			log.Debug("fsnotify error", "dir", dir, "error", err)
+		}
+	}
 }
 
 func (m pagerModel) View() string {

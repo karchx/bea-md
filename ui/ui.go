@@ -5,10 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	log "github.com/gothew/l-og"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	log "github.com/gothew/l-og"
+)
+
+const (
+	statusMessageTimeout = time.Second * 3
+	ellipsis             = "…"
 )
 
 type state int
@@ -24,6 +29,14 @@ func NewProgram(cfg Config, content string) *tea.Program {
 }
 
 type errMsg struct{ err error }
+
+func (e errMsg) Error() string { return e.err.Error() }
+
+type (
+	initLocalFileSearchMsg struct {
+		cwd string
+	}
+)
 
 type commonModel struct {
 	cfg    Config
@@ -50,6 +63,8 @@ func newModel(cfg Config, content string) tea.Model {
 	m := model{
 		common: &common,
 		state:  stateShowStash,
+		stash:  newStashModel(&common),
+		pager:  newPagerModel(&common),
 	}
 
 	path := cfg.Path
@@ -99,7 +114,7 @@ func (m model) Init() tea.Cmd {
 
 	switch m.state {
 	case stateShowStash:
-		// cmds = append(cmds, findLocalFiles(*m.common))
+		cmds = append(cmds, findLocalFiles(*m.common))
 	case stateShowDocument:
 		content, err := os.ReadFile(m.common.cfg.Path)
 		if err != nil {
@@ -129,6 +144,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q":
 			return m, tea.Quit
 		}
+	}
+
+	switch m.state {
+	case stateShowDocument:
+		newPagerModel, cmd := m.pager.update(msg)
+		m.pager = newPagerModel
+		cmds = append(cmds, cmd)
 	}
 
 	return m, tea.Batch(cmds...)
@@ -168,33 +190,33 @@ func errorView(styles Styles, err error, fatal bool) string {
 	return "\n" + indent(s, 3)
 }
 
-// func findLocalFiles(m commonModel) tea.Cmd {
-// 	return func() tea.Msg {
-// 		log.Info("findLocalFiles")
-// 		var (
-// 			cwd = m.cfg.Path
-// 			err error
-// 		)
-//
-// 		if cwd == "" {
-// 			cwd, err = os.Getwd()
-// 		} else {
-// 			var info os.FileInfo
-// 			info, err = os.Stat(cwd)
-// 			if err == nil && info.IsDir() {
-// 				cwd, err = filepath.Abs(cwd)
-// 			}
-// 		}
-//
-// 		if err != nil {
-// 			log.Error("error finding local files", "error", err)
-// 			return errMsg{err}
-// 		}
-//
-// 		log.Debug("local directory is", "cwd", cwd)
-//
-// 	}
-// }
+func findLocalFiles(m commonModel) tea.Cmd {
+	return func() tea.Msg {
+		var (
+			cwd = m.cfg.Path
+			err error
+		)
+
+		if cwd == "" {
+			cwd, err = os.Getwd()
+		} else {
+			var info os.FileInfo
+			info, err = os.Stat(cwd)
+			if err == nil && info.IsDir() {
+				cwd, err = filepath.Abs(cwd)
+			}
+		}
+
+		if err != nil {
+			log.Error("error finding local files", "error", err)
+			return errMsg{err}
+		}
+
+		log.Debug("local directory is", "cwd", cwd)
+
+		return initLocalFileSearchMsg{cwd: cwd}
+	}
+}
 
 func stripAbsolutePath(path, cwd string) string {
 	fp, _ := filepath.EvalSymlinks(path)
